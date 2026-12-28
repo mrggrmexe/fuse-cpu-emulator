@@ -5,7 +5,7 @@
 #include <string_view>
 #include <vector>
 
-enum class Opcode { Add, Sub, Mul, Div, Mod };
+enum class Opcode { Add, Sub, Mul, Div, Mod, And, Or, Xor, Not, Shl, Shr };
 enum class DataType { I8, U8, I16, U16, I32, U32, F32 };
 
 struct Operand {
@@ -18,7 +18,7 @@ struct Instruction {
     Opcode opcode;
     Operand output;
     Operand left;
-    Operand right;
+    std::optional<Operand> right;
 };
 
 std::vector<Instruction> decode(std::string_view program);

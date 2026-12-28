@@ -8,7 +8,9 @@
 namespace {
 const std::unordered_map<std::string_view, Opcode> operations{
     {"add", Opcode::Add}, {"sub", Opcode::Sub}, {"mul", Opcode::Mul},
-    {"div", Opcode::Div}, {"mod", Opcode::Mod}
+    {"div", Opcode::Div}, {"mod", Opcode::Mod},
+    {"and", Opcode::And}, {"or", Opcode::Or}, {"xor", Opcode::Xor},
+    {"not", Opcode::Not}, {"shl", Opcode::Shl}, {"shr", Opcode::Shr}
 };
 
 const std::unordered_map<std::string_view, DataType> types{
@@ -74,6 +76,10 @@ std::vector<Instruction> decode(std::string_view program)
             throw std::invalid_argument("Операция");
 
         auto inputs = take(text, ')');
+        if (op->second == Opcode::Not) {
+            instructions.push_back({Opcode::Not, output, operand(inputs), std::nullopt});
+            continue;
+        }
         const auto left = operand(take(inputs, ','));
         instructions.push_back({op->second, output, left, operand(inputs)});
     }
