@@ -13,6 +13,11 @@ const std::unordered_map<std::string_view, Opcode> operations{
     {"not", Opcode::Not}, {"shl", Opcode::Shl}, {"shr", Opcode::Shr}
 };
 
+const std::unordered_map<std::string_view, Condition> jumps{
+    {"jmp", Condition::Always}, {"jz", Condition::Zero}, {"jnz", Condition::Nonzero},
+    {"jn", Condition::Negative}, {"jnn", Condition::Nonnegative}
+};
+
 const std::unordered_map<std::string_view, DataType> types{
     {"i8", DataType::I8}, {"u8", DataType::U8}, {"i16", DataType::I16},
     {"u16", DataType::U16}, {"i32", DataType::I32}, {"u32", DataType::U32},
@@ -57,7 +62,7 @@ Operand operand(std::string_view text)
 }
 }
 
-std::vector<Instruction> decode(std::string_view program)
+Program decode(std::string_view program)
 {
     std::string compact;
     for (char c : program)
@@ -65,10 +70,24 @@ std::vector<Instruction> decode(std::string_view program)
             compact += c;
 
     std::string_view text = compact;
-    std::vector<Instruction> instructions;
+    Program instructions;
     while (!text.empty()) {
-        if (text.front() != '[')
-            throw std::invalid_argument("Синтаксис");
+        if (text.front() != '[') {
+            const auto jump = jumps.find(take(text, '('));
+            if (jump == jumps.end())
+                throw std::invalid_argument("Переход");
+
+            const auto address = take(text, ')');
+            std::size_t target;
+            const auto end = address.data() + address.size();
+            const auto result = std::from_chars(address.data(), end, target);
+            if (result.ec != std::errc{} || result.ptr != end)
+                throw std::invalid_argument("Адрес");
+
+            instructions.push_back(Jump{jump->second, target});
+            continue;
+        }
+
         text.remove_prefix(1);
         const auto output = operand(take(text, ']'));
         const auto op = operations.find(take(text, '('));
@@ -77,11 +96,16 @@ std::vector<Instruction> decode(std::string_view program)
 
         auto inputs = take(text, ')');
         if (op->second == Opcode::Not) {
-            instructions.push_back({Opcode::Not, output, operand(inputs), std::nullopt});
+            instructions.push_back(Operation{Opcode::Not, output, operand(inputs), std::nullopt});
             continue;
         }
         const auto left = operand(take(inputs, ','));
-        instructions.push_back({op->second, output, left, operand(inputs)});
+        instructions.push_back(Operation{op->second, output, left, operand(inputs)});
+    }
+    for (const auto& instruction : instructions) {
+        const auto* jump = std::get_if<Jump>(&instruction);
+        if (jump && jump->target >= instructions.size())
+            throw std::invalid_argument("Адрес");
     }
     return instructions;
 }

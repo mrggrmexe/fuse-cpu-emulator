@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <optional>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 enum class Opcode { Add, Sub, Mul, Div, Mod, And, Or, Xor, Not, Shl, Shr };
@@ -14,11 +15,21 @@ struct Operand {
     std::optional<std::ptrdiff_t> end;
 };
 
-struct Instruction {
+struct Operation {
     Opcode opcode;
     Operand output;
     Operand left;
     std::optional<Operand> right;
 };
 
-std::vector<Instruction> decode(std::string_view program);
+enum class Condition { Always, Zero, Nonzero, Negative, Nonnegative };
+
+struct Jump {
+    Condition condition;
+    std::size_t target;
+};
+
+using Instruction = std::variant<Operation, Jump>;
+using Program = std::vector<Instruction>;
+
+Program decode(std::string_view program);

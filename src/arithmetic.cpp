@@ -130,7 +130,7 @@ double calculate(Opcode op, double a, double b)
 }
 }
 
-void executeArithmetic(Unit& unit, const Instruction& instruction)
+void executeArithmetic(Unit& unit, const Operation& instruction)
 {
     const bool unary = instruction.opcode == Opcode::Not;
     if (unary == instruction.right.has_value())

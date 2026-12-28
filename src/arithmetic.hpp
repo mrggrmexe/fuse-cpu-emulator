@@ -1,6 +1,6 @@
 #pragma once
 
 struct Unit;
-struct Instruction;
+struct Operation;
 
-void executeArithmetic(Unit& unit, const Instruction& instruction);
+void executeArithmetic(Unit& unit, const Operation& instruction);
