@@ -1,7 +1,8 @@
 #pragma once
 
+#include "memory.hpp"
+
 #include <cstddef>
-#include <cstdint>
 #include <optional>
 #include <queue>
 #include <vector>
@@ -14,8 +15,8 @@ struct Registers {
 
 struct Unit {
     Registers registers;
-    std::vector<std::uint8_t> lram; // Данные
-    std::vector<std::uint8_t> pram; // Программа
+    Memory lram; // Данные
+    Memory pram; // Программа
 };
 
 class Device {
