@@ -3,6 +3,7 @@
 #include "device.hpp"
 
 #include <stdexcept>
+#include <string>
 
 namespace {
 bool matches(Condition condition, const Registers& registers)
@@ -29,4 +30,27 @@ void step(Unit& unit, const Program& program)
 
     executeArithmetic(unit, std::get<Operation>(instruction));
     ++registers.pc;
+}
+
+void run(Unit& unit, std::size_t maxSteps)
+{
+    unit.registers = {};
+    std::string source(unit.pram.size(), '\0');
+    unit.pram.read(source.data(), source.size(), 0);
+    const auto program = decode(source);
+
+    while (unit.registers.pc < program.size()) {
+        if (maxSteps == 0)
+            throw std::runtime_error("Превышен лимит инструкций");
+        step(unit, program);
+        --maxSteps;
+    }
+}
+
+std::optional<std::size_t> runNext(Device& device, std::size_t maxSteps)
+{
+    const auto id = device.dequeue();
+    if (id)
+        run(device.unit(*id), maxSteps);
+    return id;
 }
