@@ -32,9 +32,8 @@ int main(int argc, char* argv[])
 
     try {
         Device device(count);
-        char singleThread[] = "-s";
-        argv[1] = singleThread;
-        return mountDevice(device, argc, argv);
+        argv[1] = argv[0];
+        return mountDevice(device, argc - 1, argv + 1);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;

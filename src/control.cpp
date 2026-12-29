@@ -4,8 +4,16 @@
 
 #include <stdexcept>
 #include <string>
+#include <system_error>
 
 namespace {
+Program loadProgram(const Memory& pram)
+{
+    std::string source(pram.size(), '\0');
+    pram.read(source.data(), source.size(), 0);
+    return decode(source);
+}
+
 bool matches(Condition condition, const Registers& registers)
 {
     switch (condition) {
@@ -32,14 +40,19 @@ void step(Unit& unit, const Program& program)
     ++registers.pc;
 }
 
+void step(Unit& unit)
+{
+    step(unit, loadProgram(unit.pram));
+}
+
 void run(Unit& unit, std::size_t maxSteps)
 {
     unit.registers = {};
-    std::string source(unit.pram.size(), '\0');
-    unit.pram.read(source.data(), source.size(), 0);
-    const auto program = decode(source);
+    const auto program = loadProgram(unit.pram);
 
     while (unit.registers.pc < program.size()) {
+        if (unit.stopped)
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled));
         if (maxSteps == 0)
             throw std::runtime_error("Превышен лимит инструкций");
         step(unit, program);

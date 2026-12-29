@@ -1,4 +1,5 @@
 #include "filesystem.hpp"
+#include "control.hpp"
 #include "device.hpp"
 
 #include <fuse.h>
@@ -7,11 +8,15 @@
 
 #include <cerrno>
 #include <charconv>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <system_error>
 
 namespace {
 enum class Node { Root, Unit, Ctrl, Ram, Missing };
@@ -25,13 +30,18 @@ struct Entry {
     {
         if (kind == Node::Missing)
             return -ENOENT;
-        return kind == Node::Ctrl ? -EOPNOTSUPP : -EISDIR;
+        return -EISDIR;
     }
 };
 
-Device& device()
+struct Filesystem {
+    Device& device;
+    std::mutex mutex{};
+};
+
+Filesystem& fs()
 {
-    return *static_cast<Device*>(fuse_get_context()->private_data);
+    return *static_cast<Filesystem*>(fuse_get_context()->private_data);
 }
 
 Entry lookup(std::string_view path)
@@ -49,13 +59,13 @@ Entry lookup(std::string_view path)
     const auto end = path.data() + path.size();
     std::size_t id;
     const auto result = std::from_chars(path.data(), end, id);
-    if (result.ec != std::errc{} || id >= device().size())
+    if (result.ec != std::errc{} || id >= fs().device.size())
         return {Node::Missing};
     if (path.front() == '0' && result.ptr != path.data() + 1)
         return {Node::Missing};
 
     const std::string_view tail(result.ptr, end - result.ptr);
-    auto& unit = device().unit(id);
+    auto& unit = fs().device.unit(id);
     if (tail.empty())
         return {Node::Unit, nullptr, &unit.registers};
     if (tail == "/lram")
@@ -77,9 +87,11 @@ int getattr(const char* path, struct stat* st, fuse_file_info*)
     st->st_mode = directory ? S_IFDIR | 0755 : S_IFREG | 0644;
     st->st_nlink = directory ? 2 : 1;
     if (node == Node::Root)
-        st->st_nlink += device().size();
-    if (entry.memory)
+        st->st_nlink += fs().device.size();
+    if (entry.memory) {
+        std::lock_guard lock(fs().mutex);
         st->st_size = entry.memory->size();
+    }
     st->st_uid = getuid();
     st->st_gid = getgid();
     return 0;
@@ -90,15 +102,107 @@ void* init(fuse_conn_info* connection, fuse_config* config)
     connection->want &= ~FUSE_CAP_ATOMIC_O_TRUNC;
     config->direct_io = 1;
     config->attr_timeout = 0;
-    return &device();
+    return &fs();
+}
+
+// Управление
+int openFile(const char* path, fuse_file_info* file)
+{
+    file->fh = 0;
+    if (lookup(path).kind == Node::Ctrl) {
+        auto* pending = new (std::nothrow) std::string;
+        if (!pending)
+            return -ENOMEM;
+        file->fh = reinterpret_cast<std::uintptr_t>(pending);
+        file->nonseekable = 1;
+    }
+    return 0;
+}
+
+int releaseFile(const char*, fuse_file_info* file)
+{
+    delete reinterpret_cast<std::string*>(file->fh);
+    return 0;
+}
+
+int readControl(char* buffer, std::size_t size, fuse_file_info* file)
+{
+    auto& pending = *reinterpret_cast<std::string*>(file->fh);
+    if (pending.empty() && size) {
+        const auto id = runNext(fs().device);
+        if (!id)
+            return 0;
+        pending = std::to_string(*id) + '\n';
+    }
+    const auto count = pending.copy(buffer, size);
+    pending.erase(0, count);
+    return count;
+}
+
+int writeControl(std::string_view input)
+{
+    const auto size = input.size();
+    if (!input.empty() && input.back() == '\n')
+        input.remove_suffix(1);
+
+    const auto space = input.find(' ');
+    const auto command = space == input.npos ? "start" : input.substr(0, space);
+    if (space != input.npos)
+        input.remove_prefix(space + 1);
+
+    std::size_t id;
+    const auto end = input.data() + input.size();
+    const auto result = std::from_chars(input.data(), end, id);
+    auto& device = fs().device;
+    if (result.ec != std::errc{} || result.ptr != end || id >= device.size())
+        return -EINVAL;
+
+    if (command == "start") {
+        device.enqueue(id);
+    } else if (command == "stop" || command == "reset") {
+        device.stop(id);
+        if (command == "reset") {
+            std::lock_guard lock(fs().mutex);
+            device.unit(id).registers = {};
+        }
+    } else if (command == "step") {
+        std::lock_guard lock(fs().mutex);
+        step(device.unit(id));
+    } else {
+        return -EINVAL;
+    }
+    return size;
+}
+
+template<class Action>
+int checked(Action action)
+{
+    try {
+        return action();
+    } catch (const std::bad_alloc&) {
+        return -ENOMEM;
+    } catch (const std::length_error&) {
+        return -EFBIG;
+    } catch (const std::out_of_range&) {
+        return -ERANGE;
+    } catch (const std::invalid_argument&) {
+        return -EINVAL;
+    } catch (const std::system_error& error) {
+        return -error.code().value();
+    } catch (const std::exception&) {
+        return -EIO;
+    }
 }
 
 // Память
-int readFile(const char* path, char* buffer, std::size_t size, off_t offset, fuse_file_info*)
+int readFile(const char* path, char* buffer, std::size_t size, off_t offset, fuse_file_info* file)
 {
     if (offset < 0)
         return -EINVAL;
     const auto entry = lookup(path);
+    std::lock_guard lock(fs().mutex);
+    if (entry.kind == Node::Ctrl)
+        return checked([&] { return readControl(buffer, size, file); });
     if (!entry.memory)
         return entry.error();
     return entry.memory->read(buffer, size, offset);
@@ -109,15 +213,12 @@ int writeFile(const char* path, const char* buffer, std::size_t size, off_t offs
     if (offset < 0)
         return -EINVAL;
     const auto entry = lookup(path);
+    if (entry.kind == Node::Ctrl)
+        return checked([&] { return writeControl({buffer, size}); });
     if (!entry.memory)
         return entry.error();
-    try {
-        return entry.memory->write(buffer, size, offset);
-    } catch (const std::length_error&) {
-        return -EFBIG;
-    } catch (const std::bad_alloc&) {
-        return -ENOMEM;
-    }
+    std::lock_guard lock(fs().mutex);
+    return checked([&] { return entry.memory->write(buffer, size, offset); });
 }
 
 int truncateFile(const char* path, off_t length, fuse_file_info*)
@@ -129,6 +230,7 @@ int truncateFile(const char* path, off_t length, fuse_file_info*)
         return 0;
     if (!entry.memory)
         return entry.error();
+    std::lock_guard lock(fs().mutex);
     entry.memory->truncate(length);
     return 0;
 }
@@ -159,6 +261,7 @@ int getAttribute(const char* path, const char* name, char* buffer, std::size_t s
     if (!entry.registers)
         return entry.kind == Node::Missing ? -ENOENT : -ENODATA;
 
+    std::lock_guard lock(fs().mutex);
     const auto& regs = *entry.registers;
     const std::string_view key(name);
     if (key == "user.zero")
@@ -191,6 +294,7 @@ int setAttribute(const char* path, const char* name, const char* buffer, std::si
     if (result.ec != std::errc{} || result.ptr != buffer + size)
         return -EINVAL;
 
+    std::lock_guard lock(fs().mutex);
     auto& regs = *entry.registers;
     if (key == "user.pc")
         regs.pc = value;
@@ -222,7 +326,7 @@ int readdir(const char* path, void* buffer, fuse_fill_dir_t fill, off_t,
         if (add("lram"))
             add("pram");
     } else if (add("ctrl")) {
-        for (std::size_t i = 0; i < device().size(); ++i) {
+        for (std::size_t i = 0; i < fs().device.size(); ++i) {
             char name[32];
             std::snprintf(name, sizeof(name), "unit%zu", i);
             if (!add(name))
@@ -237,6 +341,8 @@ int mountDevice(Device& device, int argc, char* argv[])
 {
     fuse_operations operations{};
     operations.init = init;
+    operations.open = openFile;
+    operations.release = releaseFile;
     operations.read = readFile;
     operations.write = writeFile;
     operations.truncate = truncateFile;
@@ -245,5 +351,6 @@ int mountDevice(Device& device, int argc, char* argv[])
     operations.setxattr = setAttribute;
     operations.getattr = getattr;
     operations.readdir = readdir;
-    return fuse_main(argc, argv, &operations, &device);
+    Filesystem state{device};
+    return fuse_main(argc, argv, &operations, &state);
 }
